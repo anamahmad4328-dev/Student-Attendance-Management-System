@@ -85,7 +85,7 @@ def main():
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--demo", action="store_true", help="create demo logins (password demo1234)")
     ap.add_argument("--reset-password", metavar="USERNAME")
-    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)))
     args = ap.parse_args()
 
     db.init_db()
