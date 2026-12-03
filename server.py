@@ -13,6 +13,8 @@ Run (Windows, macOS, Linux – Python 3.8+, nothing to install):
 
 Data is stored in data/attendance.db (SQLite). Every HOD sees only his or her own department.
 """
+from html import parser
+import os
 import argparse
 import getpass
 import socket
@@ -83,6 +85,7 @@ def main():
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--demo", action="store_true", help="create demo logins (password demo1234)")
     ap.add_argument("--reset-password", metavar="USERNAME")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)))
     args = ap.parse_args()
 
     db.init_db()
