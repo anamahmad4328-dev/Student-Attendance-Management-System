@@ -13,7 +13,7 @@ Run (Windows, macOS, Linux – Python 3.8+, nothing to install):
 
 Data is stored in data/attendance.db (SQLite). Every HOD sees only his or her own department.
 """
-from html import parser
+
 import os
 import argparse
 import getpass
