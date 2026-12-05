@@ -155,6 +155,51 @@ def r_change_password(ctx, body):
     return 200, {"ok": True}
 
 
+def _check_username_free(conn, username, my_id):
+    """Raise an error when the username is not valid or belongs to another account."""
+    if not USERNAME_RE.match(username):
+        raise ApiError(400, "The username must be 3–40 letters, numbers or . _ @ -")
+    other = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()   # NOCASE column
+    if other and other["id"] != my_id:
+        raise ApiError(409, f"The username “{username}” is already taken")
+
+
+def r_change_account(ctx, body):
+    """A logged-in user changes his or her OWN username and/or password (current password required)."""
+    require(ctx.user, "admin", "hod", "lecturer")
+    old = str(body.get("old") or "")
+    new_username = text(body.get("username"), 40, "Username")
+    new_password = str(body.get("new") or "")
+    if not new_username and not new_password:
+        raise ApiError(400, "Type a new username or a new password")
+    wait = auth.too_many_failures(ctx.ip, ctx.user["username"])
+    if wait:
+        raise ApiError(429, f"Too many wrong passwords. Please wait {wait // 60 + 1} minute(s) and try again")
+    if new_password and len(new_password) < auth.MIN_PASSWORD:
+        raise ApiError(400, f"The new password must have at least {auth.MIN_PASSWORD} characters")
+    with db.transaction(ctx.conn):
+        row = ctx.conn.execute("SELECT * FROM users WHERE id = ?", (ctx.user["id"],)).fetchone()
+        if not auth.check_password(old, row["pw_salt"], row["pw_hash"]):
+            auth.record_failure(ctx.ip, row["username"])
+            raise ApiError(403, "The current password is wrong")
+        auth.clear_failures(ctx.ip, row["username"])
+        changed = False
+        if new_username and new_username != row["username"]:
+            _check_username_free(ctx.conn, new_username, row["id"])
+            ctx.conn.execute("UPDATE users SET username = ? WHERE id = ?", (new_username, row["id"]))
+            changed = True
+        if new_password:
+            salt, pw = auth.hash_password(new_password)
+            ctx.conn.execute("UPDATE users SET pw_salt = ?, pw_hash = ? WHERE id = ?", (salt, pw, row["id"]))
+            ctx.conn.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                             (row["id"], auth._token_hash(ctx.token)))     # other devices must log in again
+            changed = True
+        if not changed:
+            raise ApiError(400, "Nothing was changed")
+    fresh = dict(ctx.conn.execute("SELECT * FROM users WHERE id = ?", (ctx.user["id"],)).fetchone())
+    return 200, {"user": public_user(fresh)}
+
+
 # --------------------------------------------------------------------------- reading data
 def _scoped(user):
     """SQL fragment + params restricting a table to the department(s) the user may see."""
@@ -496,6 +541,37 @@ def r_user_password(ctx, body, uid):
     return 200, {"ok": True}
 
 
+def r_user_update(ctx, body, uid):
+    """Administrator (any account) or HOD (lecturer logins of own department) changes username and/or password."""
+    require(ctx.user, "admin", "hod")
+    new_username = text(body.get("username"), 40, "Username")
+    new_password = str(body.get("password") or "")
+    if not new_username and not new_password:
+        raise ApiError(400, "Type a new username or a new password")
+    if new_password and len(new_password) < auth.MIN_PASSWORD:
+        raise ApiError(400, f"The password must have at least {auth.MIN_PASSWORD} characters")
+    with db.transaction(ctx.conn):
+        row = _manageable_user(ctx, uid)
+        changed = False
+        if new_username and new_username != row["username"]:
+            _check_username_free(ctx.conn, new_username, row["id"])
+            ctx.conn.execute("UPDATE users SET username = ? WHERE id = ?", (new_username, row["id"]))
+            changed = True
+        if new_password:
+            salt, pw = auth.hash_password(new_password)
+            ctx.conn.execute("UPDATE users SET pw_salt = ?, pw_hash = ? WHERE id = ?", (salt, pw, row["id"]))
+            if row["id"] == ctx.user["id"]:                      # editing myself: keep this browser logged in
+                ctx.conn.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                                 (row["id"], auth._token_hash(ctx.token)))
+            else:
+                ctx.conn.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
+            changed = True
+        if not changed:
+            raise ApiError(400, "Nothing was changed")
+    fresh = dict(ctx.conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone())
+    return 200, {"user": public_user(fresh)}
+
+
 def r_user_delete(ctx, body, uid):
     require(ctx.user, "admin", "hod")
     with db.transaction(ctx.conn):
@@ -599,6 +675,7 @@ ROUTES = [
     ("POST", r"/api/login", r_login),
     ("POST", r"/api/logout", r_logout),
     ("POST", r"/api/password", r_change_password),
+    ("POST", r"/api/account", r_change_account),
     ("GET", r"/api/data", r_data),
     ("POST", r"/api/sync", r_sync),
     ("POST", r"/api/departments", r_dept_add),
@@ -609,6 +686,7 @@ ROUTES = [
     ("GET", r"/api/users", r_users_list),
     ("POST", r"/api/users", r_user_add),
     ("POST", r"/api/users/(\d{1,9})/password", r_user_password),
+    ("POST", r"/api/users/(\d{1,9})", r_user_update),
     ("DELETE", r"/api/users/(\d{1,9})", r_user_delete),
     ("GET", r"/api/public/notices", r_public_notices),
     ("GET", r"/api/notices", r_notices_list),
