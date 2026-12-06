@@ -4,12 +4,13 @@ Every table that holds department data has a `dept` column. The API layer filter
 can only ever read or write the rows of his or her own department.
 """
 import contextlib
+import datetime
 import json
 import os
 import sqlite3
 import threading
 
-from . import curriculum
+from . import auth, curriculum
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "data")
@@ -126,6 +127,27 @@ def seed_subjects(conn, dept):
         )
 
 
+def sync_admin_from_env(conn):
+    """Sync admin password with ADMIN_PASSWORD environment variable if set."""
+    admin_pass = os.environ.get("ADMIN_PASSWORD", "").strip()
+    if not admin_pass:
+        return
+    salt, pw_hash = auth.hash_password(admin_pass)
+    row = conn.execute("SELECT id FROM users WHERE role = 'admin' LIMIT 1").fetchone()
+    if row:
+        conn.execute(
+            "UPDATE users SET pw_salt = ?, pw_hash = ? WHERE id = ?",
+            (salt, pw_hash, row["id"]),
+        )
+    else:
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        conn.execute(
+            """INSERT INTO users (username, display_name, role, dept, lecturer_id, pw_salt, pw_hash, created_at)
+               VALUES ('admin', 'Administrator', 'admin', NULL, NULL, ?, ?, ?)""",
+            (salt, pw_hash, now),
+        )
+
+
 def init_db():
     conn = connect()
     try:
@@ -138,6 +160,7 @@ def init_db():
                     conn.execute("INSERT OR IGNORE INTO departments (code, name) VALUES (?, ?)", (code, name))
                     seed_subjects(conn, code)
                 conn.execute("INSERT INTO meta (key, value) VALUES ('seeded_v1', '1')")
+            sync_admin_from_env(conn)
     finally:
         conn.close()
 
